@@ -1,0 +1,8 @@
+Игрок placed [5|6] on left
+Компьютер placed [2|6] on left
+Игрок placed [1|2] on left
+Компьютер placed [1|6] on left
+Игрок placed [3|5] on right
+Компьютер placed [3|4] on right
+Игрок placed [6|6] on left
+Компьютер placed [4|6] on left
