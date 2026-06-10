@@ -7,7 +7,7 @@ GameSettingsDialog::GameSettingsDialog(QWidget *parent)
 {
     setupUi(this);
     setupConnections();
-    onPlayerTypeChanged(); // начальное состояние
+    radioVsComputer->setChecked(true);
 }
 
 GameSettingsDialog::~GameSettingsDialog() {}

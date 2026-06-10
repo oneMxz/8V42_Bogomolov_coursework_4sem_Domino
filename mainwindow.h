@@ -26,12 +26,14 @@ private slots:
     void onNewGameClicked();
     void onExitClicked();
     void onDrawFromBoneyard();
-    void onSkipTurn();
     void onSaveHistory();
     void onExitToMenu();
     void onTileChosen(int index);
 
 private:
+
+private:
+    int _lastPlayerIndex = -1;
     void switchToGameMode(int numPlayers, bool vsComputer, int targetScore);
     void updateGameUI();
     void computerMove();
@@ -48,7 +50,7 @@ private:
 
     QStackedWidget* _stackedWidget;
     QWidget* _menuWidget;
-    QWidget* _gameWidget;
+    QWidget* _gameWidget = nullptr;
     QLabel* _boneyardLabel;
 
     QVBoxLayout* _scoresLayout;

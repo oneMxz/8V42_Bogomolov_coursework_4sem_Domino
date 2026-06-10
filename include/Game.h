@@ -19,6 +19,8 @@ private:
     int _currentPlayerIndex;
     bool _gameActive;
     std::unique_ptr<ILogger> _logger;
+
+    int _consecutivePasses = 0;
 public:
     Game(std::unique_ptr<ILogger> logger = nullptr);
     void addPlayer(std::unique_ptr<Player> player);
@@ -38,4 +40,8 @@ public:
     void resetRound();                           // начать новый раунд
     const Boneyard& getBoneyard() const;   
     int getRoundWinnerIndex() const;
+
+    void incrementPassCounter();
+    void resetPassCounter();
+    int getConsecutivePasses() const;
 };

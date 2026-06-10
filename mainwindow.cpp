@@ -65,6 +65,17 @@ MainWindow::~MainWindow()
 
 void MainWindow::switchToGameMode(int numPlayers, bool vsComputer, int targetScore)
 {
+    _lastPlayerIndex = -1;
+
+    // Удаляем старый игровой виджет, если он существует
+    if (_gameWidget) {
+        _stackedWidget->removeWidget(_gameWidget);
+        delete _gameWidget;
+        _gameWidget = nullptr;
+    }
+    // Создаём новый игровой виджет
+    _gameWidget = new QWidget;
+    _stackedWidget->addWidget(_gameWidget);
     // Очищаем предыдущее содержимое игрового виджета
     QLayout* oldLayout = _gameWidget->layout();
     if (oldLayout) delete oldLayout;
@@ -96,11 +107,9 @@ void MainWindow::switchToGameMode(int numPlayers, bool vsComputer, int targetSco
     // Кнопки управления
     QVBoxLayout* buttonLayout = new QVBoxLayout;
     QPushButton* drawBtn = new QPushButton("Взять из базара");
-    QPushButton* skipBtn = new QPushButton("Пропустить ход");
     QPushButton* saveBtn = new QPushButton("Сохранить историю");
     QPushButton* menuBtn = new QPushButton("Выйти в меню");
     buttonLayout->addWidget(drawBtn);
-    buttonLayout->addWidget(skipBtn);
     buttonLayout->addWidget(saveBtn);
     buttonLayout->addWidget(menuBtn);
     leftColumn->addLayout(buttonLayout);
@@ -149,7 +158,6 @@ void MainWindow::switchToGameMode(int numPlayers, bool vsComputer, int targetSco
 
     // --- Подключение сигналов ---
     connect(drawBtn, &QPushButton::clicked, this, &MainWindow::onDrawFromBoneyard);
-    connect(skipBtn, &QPushButton::clicked, this, &MainWindow::onSkipTurn);
     connect(saveBtn, &QPushButton::clicked, this, &MainWindow::onSaveHistory);
     connect(menuBtn, &QPushButton::clicked, this, &MainWindow::onExitToMenu);
     connect(_handWidget, &HandWidget::tileChosen, this, &MainWindow::onTileChosen);
@@ -178,57 +186,37 @@ void MainWindow::updateGameUI()
     if (!_game) return;
 
     const Board& board = _game->getBoard();
-
-    qDebug() << "=== updateGameUI ===";
-    qDebug() << "Board chain size:" << board.getChain().size();
-    for (const auto& t : board.getChain()) {
-        qDebug() << "Tile:" << t.getLeft() << t.getRight();
-
-
-    }
-
-    for (const auto& t : board.getChain()) {
-        qDebug() << t.getLeft() << t.getRight();
-    }
-
     _boardWidget->setBoard(board.getChain());
-
-    qDebug() << "BoardWidget size after setBoard:" << _boardWidget->size();
-
     _boardWidget->updateGeometry();
     _boardWidget->adjustSize();
-    // Пересчитываем размеры скролл-зоны
     _boardScrollArea->widget()->adjustSize();
     _boardScrollArea->viewport()->update();
 
     Player* current = _game->getCurrentPlayer();
     _currentPlayerLabel->setText(QString("Текущий игрок: %1").arg(current->getName().c_str()));
     _scoreLabel->setText(QString("Счёт: %1").arg(current->getScore()));
-    if (dynamic_cast<HumanPlayer*>(current)) qDebug() << "Current player is HUMAN";
-    else qDebug() << "Current player is COMPUTER";
 
     if (dynamic_cast<HumanPlayer*>(current)) {
-        // Проверяем, есть ли у человека ход
+        int currentIndex = _game->getCurrentPlayerIndex();
+        if (_lastPlayerIndex != currentIndex && _lastPlayerIndex != -1) {
+            _handWidget->clear();
+            _handWidget->setEnabled(false);
+            QMessageBox::information(this, "Передача хода", QString("Ход передан игроку %1.").arg(current->getName().c_str()));
+            _handWidget->setEnabled(true);
+        }
+        _lastPlayerIndex = currentIndex;
+
+        // Проверка наличия хода
         bool hasMove = false;
         const Board& board = _game->getBoard();
-        std::vector<int> ends;
-        if (!board.isEmpty()) {
-            ends.push_back(board.getLeftEnd());
-            ends.push_back(board.getRightEnd());
-        }
         for (const auto& tile : current->getHand()) {
             if (board.canPlaceLeft(tile) || board.canPlaceRight(tile)) {
                 hasMove = true;
                 break;
             }
         }
-        // Если нет хода и базар пуст → автоматически пропускаем ход
-        if (!hasMove && _game->getBoneyard().isEmpty()) {
-            qDebug() << "Human has no move and boneyard empty, auto-skipping turn";
-            _game->nextTurn();
-            QTimer::singleShot(0, this, &MainWindow::updateGameUI);
-            return;
-        }
+
+        // Отображение руки
         _handWidget->setSelectedIndex(-1);
         _handWidget->setHand(current->getHand());
         _handWidget->updateGeometry();
@@ -236,12 +224,49 @@ void MainWindow::updateGameUI()
         _handScrollArea->widget()->adjustSize();
         _handScrollArea->update();
         _handWidget->setEnabled(true);
+
+        if (!hasMove && _game->getBoneyard().isEmpty()) {
+            _handWidget->setEnabled(false);
+            QMessageBox msgBox;
+            msgBox.setWindowTitle("Пропуск хода");
+            msgBox.setText("У вас нет подходящей костяшки и базар пуст.\nНеобходимо пропустить ход.");
+            msgBox.setStandardButtons(QMessageBox::Ok);
+            msgBox.exec();
+            _game->nextTurn();
+            _game->incrementPassCounter();
+
+            if (_game->getConsecutivePasses() == _game->getPlayers().size()) {
+                // Рыба
+                _game->resetPassCounter();
+                int winnerIdx = _game->getRoundWinnerIndex();
+                Player* winner = _game->getPlayers()[winnerIdx].get();
+                int totalPoints = 0;
+                for (const auto& p : _game->getPlayers()) {
+                    if (p.get() != winner) {
+                        for (const auto& t : p->getHand()) totalPoints += t.sum();
+                    }
+                }
+                winner->addScore(totalPoints);
+                _game->getHistory().addEvent("Рыба! Победитель: " + winner->getName() + ", получает " + std::to_string(totalPoints) + " очков");
+                QMessageBox::information(this, "Рыба", QString("Рыба! Победитель раунда: %1\nНабрано очков: %2").arg(winner->getName().c_str()).arg(totalPoints));
+                if (!_game->checkGameEnd()) {
+                    _game->resetRound();
+                    QTimer::singleShot(0, this, &MainWindow::updateGameUI);
+                    return;
+                } else {
+                    QMessageBox::information(this, "Игра окончена", QString("Победитель игры: %1").arg(winner->getName().c_str()));
+                    onExitToMenu();
+                    return;
+                }
+            }
+            QTimer::singleShot(0, this, &MainWindow::updateGameUI);
+            return;
+        }
     } else {
+        // Компьютер
         _handWidget->clear();
         _handWidget->setEnabled(false);
-        QTimer::singleShot(200, this, [this]() {
-            computerMove();
-        });
+        QTimer::singleShot(200, this, &MainWindow::computerMove);
     }
 
     // Обновление счёта всех игроков
@@ -312,6 +337,32 @@ void MainWindow::computerMove()
         if (!_game->drawTile(current)) {
             qDebug() << "Computer has no move and boneyard empty, skip turn";
             _game->nextTurn();
+            _game->incrementPassCounter();
+
+            if (_game->getConsecutivePasses() == _game->getPlayers().size()) {
+                // Рыба
+                _game->resetPassCounter();
+                int winnerIdx = _game->getRoundWinnerIndex();
+                Player* winner = _game->getPlayers()[winnerIdx].get();
+                int totalPoints = 0;
+                for (const auto& p : _game->getPlayers()) {
+                    if (p.get() != winner) {
+                        for (const auto& t : p->getHand()) totalPoints += t.sum();
+                    }
+                }
+                winner->addScore(totalPoints);
+                _game->getHistory().addEvent("Рыба! Победитель: " + winner->getName() + ", получает " + std::to_string(totalPoints) + " очков");
+                QMessageBox::information(this, "Рыба", QString("Рыба! Победитель раунда: %1\nНабрано очков: %2").arg(winner->getName().c_str()).arg(totalPoints));
+                if (!_game->checkGameEnd()) {
+                    _game->resetRound();
+                    updateGameUI();
+                    return;
+                } else {
+                    QMessageBox::information(this, "Игра окончена", QString("Победитель игры: %1").arg(winner->getName().c_str()));
+                    onExitToMenu();
+                    return;
+                }
+            }
             updateGameUI();
             return;
         } else {
@@ -358,6 +409,11 @@ void MainWindow::onExitClicked()
 void MainWindow::onExitToMenu()
 {
     _game.reset();
+    if (_gameWidget) {
+        _stackedWidget->removeWidget(_gameWidget);
+        delete _gameWidget;
+        _gameWidget = nullptr;
+    }
     _stackedWidget->setCurrentWidget(_menuWidget);
     statusBar()->showMessage("Статус: Готов к игре");
 }
@@ -366,19 +422,33 @@ void MainWindow::onDrawFromBoneyard()
 {
     if (!_game) return;
     Player* current = _game->getCurrentPlayer();
-    if (!current) return;
+    if (!current || !dynamic_cast<HumanPlayer*>(current)) return;
+
+    // Проверяем, есть ли уже ход
+    const Board& board = _game->getBoard();
+    bool hasMove = false;
+    for (const auto& tile : current->getHand()) {
+        if (board.canPlaceLeft(tile) || board.canPlaceRight(tile)) {
+            hasMove = true;
+            break;
+        }
+    }
+    if (hasMove) {
+        QMessageBox::information(this, "Информация", "У вас уже есть возможный ход. Выберите костяшку.");
+        return;
+    }
+
+    if (_game->getBoneyard().isEmpty()) {
+        QMessageBox::information(this, "Базар", "Базар пуст. Ход будет пропущен.");
+        _game->nextTurn();
+        updateGameUI();
+        return;
+    }
+
     if (_game->drawTile(current)) {
         updateGameUI();
     } else {
-        QMessageBox::information(this, "Базар", "Базар пуст");
-    }
-}
-
-void MainWindow::onSkipTurn()
-{
-    if (_game) {
-        _game->nextTurn();
-        updateGameUI();
+        QMessageBox::information(this, "Базар", "Не удалось взять костяшку.");
     }
 }
 
@@ -412,9 +482,13 @@ void MainWindow::onTileChosen(int index)
     if (canLeft && !canRight) onLeft = true;
     else if (!canLeft && canRight) onLeft = false;
     else {
-        QMessageBox::StandardButton reply = QMessageBox::question(this, "Куда положить?",
-                                                                  "Положить слева? (Нет = справа)", QMessageBox::Yes | QMessageBox::No);
-        onLeft = (reply == QMessageBox::Yes);
+        QMessageBox msgBox;
+        msgBox.setWindowTitle("Куда положить?");
+        msgBox.setText("Выберите сторону:");
+        QPushButton* leftBtn = msgBox.addButton("Слева", QMessageBox::YesRole);
+        QPushButton* rightBtn = msgBox.addButton("Справа", QMessageBox::NoRole);
+        msgBox.exec();
+        onLeft = (msgBox.clickedButton() == leftBtn);
     }
 
     qDebug() << "Human chooses tile:" << tile.getLeft() << tile.getRight() << "onLeft" << onLeft;
